@@ -40,21 +40,24 @@ cd strand-0.1.0
 ## Requirements
 
 * Apache IoTDB 2.0.11 (the `all-bin` release), and its `library-udf` release for the CPU fallback of
-  `cluster_gpu`.
+  `cluster_gpu`. Newer IoTDB releases are untested.
 * JDK 22 or newer (tested with JDK 25), for the DataNode.
 * TornadoVM 8.2.0, with `TORNADOVM_HOME` set: the CUDA backend on NVIDIA GPUs (tested on A100 and A10),
-  Metal on Apple Silicon, OpenCL otherwise.
+  Metal on Apple Silicon, OpenCL otherwise. Only the CUDA backend has been tested.
 * For `jitcast_forecast`: model checkpoints, which you obtain yourself under their authors' licences, in one
-  directory with one subdirectory per checkpoint whose name starts with `chronos`, `timestral` or `tirex`:
-  * Chronos-2: `config.json` and `model.safetensors` of
+  directory. Each checkpoint is an entry of that directory whose name starts with `chronos`, `timestral` or
+  `tirex` (case is ignored); that name is the `model_id`:
+  * Chronos-2: a subdirectory, such as `chronos-2`, with `config.json` and `model.safetensors` of
     [amazon/chronos-2](https://huggingface.co/amazon/chronos-2).
-  * Timestral: `config.json` and `model.safetensors` of a Timestral checkpoint, such as
+  * Timestral: a subdirectory, such as `Timestral-5M`, with `config.json` and `model.safetensors` of a
+    Timestral checkpoint, such as
     [mistralai/Timestral-5M](https://huggingface.co/mistralai/Timestral-5M). Its licence grants no rights to
     companies above a revenue threshold; read it first.
   * TiRex-2: the checkpoint of [NX-AI/TiRex-2](https://huggingface.co/NX-AI/TiRex-2), converted to a single
     `.safetensors` file as described in jitCast's
     [installation guide](https://github.com/beestream-ai/jitCast/blob/main/docs/INSTALL.md#get-the-weights).
-    A `model_id` may also be the file's absolute path.
+    Put the file itself in the directory, under a name such as `tirex2.safetensors`.
+  A `model_id` may also be the absolute path of a checkpoint.
 
 ## 1. Install and start
 
@@ -62,7 +65,7 @@ Unpack the distribution, start IoTDB's ConfigNode, then run the deploy script:
 
 ```bash
 export JAVA_HOME=/path/to/jdk-25 TORNADOVM_HOME=/path/to/tornadovm-8.2.0-cuda
-$IOTDB_HOME/sbin/start-confignode.sh &
+$IOTDB_HOME/sbin/start-confignode.sh -d
 JITCAST_MODELS=/path/to/checkpoints scripts/iotdb/deploy-udfs.sh lib/strand-0.1.0.jar $IOTDB_HOME
 ```
 
@@ -71,13 +74,18 @@ TornadoVM's JVM options and registers every function, which can be used at once.
 per-stage timings, and `EXTRA_JVM_OPTS` adds DataNode JVM options (see Settings). Copy IoTDB's
 `library-udf` jar into `$IOTDB_HOME/ext/udf/` as well for the CPU fallback of `cluster_gpu`.
 
+The script assumes a DataNode on the same host with IoTDB's defaults: it connects to `127.0.0.1:6667` as
+`root` with password `root`. It stops the DataNode with IoTDB's `stop-datanode.sh`, which stops every DataNode
+process on the host, not only the one in `$IOTDB_HOME`. On a host with another IoTDB, or with a changed port or
+password, install by hand.
+
 To do the same by hand:
 
 ```bash
 cp lib/strand-0.1.0.jar $IOTDB_HOME/ext/udf/
 IOTDB_JVM_OPTS="@$TORNADOVM_HOME/tornado-argfile --add-modules jdk.incubator.vector \
   -Dstrand.jitcast.models=/path/to/checkpoints -Dtornado.device.memory=16GB" \
-  $IOTDB_HOME/sbin/start-datanode.sh
+  $IOTDB_HOME/sbin/start-datanode.sh -d
 ```
 
 and register the functions. Tree model (UDTFs), in the default SQL dialect:
@@ -121,6 +129,10 @@ SELECT device, max(score) FROM anomaly_gpu(
 GROUP BY device
 ```
 
+The table-model examples name tables without a database: run them after `USE <database>`, or start the CLI
+with `-sql_dialect table -database <database>`. The table functions themselves take no database prefix
+(`anomaly_gpu(...)`, not `mydb.anomaly_gpu(...)`).
+
 `docs/functions.md` lists every argument of every function.
 
 ## Settings
@@ -157,12 +169,24 @@ is then an error instead of a CPU fallback.
 ## Benchmarks
 
 `docs/results.md` describes the evaluation against IoTDB's AINode and its results, which are in
-`results/iotdb/`. To run the benchmarks, point the scripts at the benchmark client and IoTDB's client
-libraries:
+`results/iotdb/`. The benchmarks compare the functions with AINode, so they need:
+
+* the DataNode deployed with `UDF_TIMING=$TIMING_DIR/udf_timing.csv`;
+* AINode started by `scripts/ainode/start-ainode.sh` with `STRAND_AINODE_TIMING=$TIMING_DIR/ainode_timing.csv`,
+  and the baseline models registered by `scripts/ainode/build-models.sh` (its header lists the sources and
+  checkpoints it needs);
+* the [TSB-AD](https://github.com/TheDatumOrg/TSB-AD) univariate data (`TSB-AD-U`), and a CSV file whose
+  `file_name` column lists the series to load from it;
+* the k-Shape series, written by `python python/iotdb/validate_baselines.py kshape-data`.
+
+Point the scripts at the benchmark client and IoTDB's client libraries, load the data once with the `load`
+phase, then run the benchmarks:
 
 ```bash
 export IOTDB_HOME=/path/to/iotdb HARNESS_CP="$PWD/lib/strand-bench-0.1.0.jar:$IOTDB_HOME/lib/*"
 export TIMING_DIR=/path/to/timing   # where the DataNode (UDF_TIMING) and AINode write stage timings
+export TSBAD_DIR=/path/to/TSB-AD-U TSBAD_LIST=/path/to/series.csv
+scripts/bench/run-all.sh results/mine load
 scripts/bench/run-all.sh results/mine latency series concurrency ingest
 ```
 
